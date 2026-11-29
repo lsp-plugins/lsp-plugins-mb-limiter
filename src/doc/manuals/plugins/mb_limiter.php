@@ -8,7 +8,7 @@ $cc     =   ($m == 'm') ? 'mono' : 'stereo';
 
 <p>
 	This plugin introduces a multiband limiter with flexible configuration. In most cases it acts as a brick-wall limiter but
-	there are several settings for which is acts as an compressor with extreme settings, so the output signal may exceed the limiter's threshold. 
+	there are several settings for which is acts as a compressor with extreme settings, so the output signal may exceed the limiter's threshold. 
 	It prevents input <?= ($m) ? 'mono' : 'stereo' ?>signal
 	from raising over the specified <b>Threshold</b>. <?php if ($sc) {?> Additional sidechain inputs are provided for better use.<?php } ?>
 </p>

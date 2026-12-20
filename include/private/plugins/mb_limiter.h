@@ -241,6 +241,7 @@ namespace lsp
                 void                    premix_channel(uint32_t channel, size_t count);
                 void                    advance_premix(size_t count);
                 void                    output_meters();
+                void                    update_transfer(size_t samples);
                 void                    output_fft_curves();
                 void                    perform_analysis(size_t samples);
                 void                    oversample_data(size_t samples, size_t ovs_samples);

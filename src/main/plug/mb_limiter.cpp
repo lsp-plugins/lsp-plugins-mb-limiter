@@ -263,10 +263,7 @@ namespace lsp
                 if (!c->sScXOver.init(meta::mb_limiter::BANDS_MAX, BUFFER_SIZE * meta::mb_limiter::OVERSAMPLING_MAX))
                     return;
                 for (size_t j=0; j<meta::mb_limiter::BANDS_MAX; ++j)
-                {
-                    c->sXOver.set_handler(j, process_band, this, c);
                     c->sScXOver.set_handler(j, process_sc_band, this, c);
-                }
 
                 if (!c->sScBoost.init(NULL))
                     return;
@@ -676,12 +673,19 @@ namespace lsp
             {
                 channel_t * const c = &vChannels[i];
 
-                size_t max_lat      = dspu::millis_to_samples(MAX_SAMPLE_RATE, lk_latency*2 + c->sOver.max_latency()) + bins;
+                const size_t max_lat    = dspu::millis_to_samples(MAX_SAMPLE_RATE, lk_latency*2 + c->sOver.max_latency()) + bins;
 
                 c->sBypass.init(sr);
                 c->sOver.set_sample_rate(sr);
                 c->sScBoost.set_sample_rate(sr);
                 c->sDryDelay.init(max_lat);
+
+                // Bid buffers for IIR crossover
+                for (size_t j=0; j<meta::mb_limiter::BANDS_MAX; ++j)
+                {
+                    band_t * const b    = &c->vBands[j];
+                    c->sXOver.bind_buffer(j, b->vDataBuf);          // Bind buffer to store channel data
+                }
 
                 // Need to re-initialize FFT crossovers?
                 if (fft_rank != c->sLPXOver.rank())
@@ -1685,16 +1689,9 @@ namespace lsp
             }
 
             // Output FFT graphs to the UI
-            sCounter.submit(samples);
-
+            update_transfer(samples);
             output_meters();
             output_fft_curves();
-
-            // Request for redraw
-            if ((pWrapper != NULL) && (sCounter.fired()))
-                pWrapper->query_display_draw();
-
-            sCounter.commit();
         }
 
         void mb_limiter::oversample_data(size_t samples, size_t ovs_samples)
@@ -1825,6 +1822,49 @@ namespace lsp
             }
         }
 
+        void mb_limiter::update_transfer(size_t samples)
+        {
+            // Update transfer function, limit the number of updates to the refresh rate
+            sCounter.submit(samples);
+            lsp_finally { sCounter.commit(); };
+            if (!sCounter.fired())
+                return;
+
+            // Check that UI is active or inline display extension is provided
+            if (!ui_active() && !pWrapper->has_inline_display())
+                return;
+
+            // Request for redraw
+            lsp_finally { pWrapper->query_display_draw(); };
+
+            // Update transfer curves
+            float *vbufs[meta::mb_limiter::BANDS_MAX];
+            float vgains[meta::mb_limiter::BANDS_MAX];
+
+            for (size_t i=0; i<nChannels; ++i)
+            {
+                channel_t * const c = &vChannels[i];
+
+                for (size_t j=0; j<nPlanSize; ++j)
+                {
+                    band_t * const b    = c->vPlan[j];
+                    vbufs[j]            = b->vTr;
+                    vgains[j]           = b->sLimiter.fReductionLevel * b->fMakeup;
+                }
+
+                if (nMode == XOVER_CLASSIC)
+                {
+                    dsp::mix_copyn(vTmpBuf, vbufs, vgains, nPlanSize, meta::mb_limiter::FFT_MESH_POINTS * 2);
+                    dsp::pcomplex_mod(c->vTrOut, vTmpBuf, meta::mb_limiter::FFT_MESH_POINTS);
+                }
+                else
+                {
+                    dsp::mix_copyn(vTmpBuf, vbufs, vgains, nPlanSize, meta::mb_limiter::FFT_MESH_POINTS);
+                    dsp::copy(c->vTrOut, vTmpBuf, meta::mb_limiter::FFT_MESH_POINTS);
+                }
+            }
+        }
+
         void mb_limiter::output_fft_curves()
         {
             // Output filter curve for each band
@@ -1868,37 +1908,6 @@ namespace lsp
             for (size_t i=0; i<nChannels; ++i)
             {
                 channel_t * const c = &vChannels[i];
-
-                // Calculate transfer function
-                if (sCounter.fired())
-                {
-                    if (nMode == XOVER_CLASSIC)
-                    {
-                        for (size_t j=0; j<nPlanSize; ++j)
-                        {
-                            band_t * const b    = c->vPlan[j];
-                            const float gain    = b->sLimiter.fReductionLevel * b->fMakeup;
-                            if (j == 0)
-                                dsp::mul_k3(vTmpBuf, b->vTr, gain, meta::mb_limiter::FFT_MESH_POINTS * 2);
-                            else
-                                dsp::fmadd_k3(vTmpBuf, b->vTr, gain, meta::mb_limiter::FFT_MESH_POINTS * 2);
-                        }
-                        dsp::pcomplex_mod(c->vTrOut, vTmpBuf, meta::mb_limiter::FFT_MESH_POINTS);
-                    }
-                    else
-                    {
-                        for (size_t j=0; j<nPlanSize; ++j)
-                        {
-                            band_t * const b    = c->vPlan[j];
-                            const float gain    = b->sLimiter.fReductionLevel * b->fMakeup;
-                            if (j == 0)
-                                dsp::mul_k3(vTmpBuf, b->vTr, gain, meta::mb_limiter::FFT_MESH_POINTS);
-                            else
-                                dsp::fmadd_k3(vTmpBuf, b->vTr, gain, meta::mb_limiter::FFT_MESH_POINTS);
-                        }
-                        dsp::copy(c->vTrOut, vTmpBuf, meta::mb_limiter::FFT_MESH_POINTS);
-                    }
-                }
 
                 // Output FFT curve for input
                 plug::mesh_t *mesh            = (c->pFftIn != NULL) ? c->pFftIn->buffer<plug::mesh_t>() : NULL;
@@ -1955,6 +1964,7 @@ namespace lsp
         void mb_limiter::ui_activated()
         {
             sAnalyzer.set_activity(true);
+            sCounter.fire();
 
             // Force meshes with the UI to synchronized
             for (size_t i=0; i<nChannels; ++i)
